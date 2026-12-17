@@ -4,6 +4,7 @@
 #include "FrameSaver.h"
 
 #include "lardataobj/RawData/RawDigit.h"
+#include "lardataobj/RawData/raw.h"
 #include "lardataobj/RecoBase/Wire.h"
 
 #include "art/Framework/Core/EDProducer.h"
@@ -67,6 +68,10 @@ WireCell::Configuration FrameSaver::default_configuration() const
   // Stuff some value into pedestal sigma.  This value has nothing
   // to do with the produced NF'ed waveforms.
   cfg["pedestal_sigma"] = 0.0;
+
+  // Lossless compression of the raw::RawDigit ADC vectors: "none", "huffman" or
+  // "fibonacci".  Readers must call raw::Uncompress.
+  cfg["compression"] = "none";
 
   // frames to output, if any
   cfg["frame_tags"] = Json::arrayValue;
@@ -143,6 +148,15 @@ void FrameSaver::configure(const WireCell::Configuration& cfg)
 
   m_pedestal_mean = cfg["pedestal_mean"];
   m_pedestal_sigma = get(cfg, "pedestal_sigma", 0.0);
+  {
+    const std::string comp = get<std::string>(cfg, "compression", "none");
+    if (comp == "none") { m_compression = raw::kNone; }
+    else if (comp == "huffman") { m_compression = raw::kHuffman; }
+    else if (comp == "fibonacci") { m_compression = raw::kFibonacci; }
+    else {
+      THROW(ValueError() << errmsg{"wclsFrameSaver: unknown compression \"" + comp + "\""});
+    }
+  }
 
   if (!cfg["frame_scale"].isNull()) {
     m_frame_scale.clear();
@@ -269,19 +283,39 @@ struct PU {
   }
 };
 
+bool FrameSaver::can_convert_early() const
+{
+  // Early conversion needs nothing from the art::Event: a fixed (or no) tick count, and
+  // no summaries or channel masks, which are made from the frame at visit().
+  return m_digitize && !m_skipframe && m_nticks >= 0 && m_summary_tags.empty() &&
+         (m_cmms.isNull() || m_cmms.empty());
+}
+
 void FrameSaver::save_as_raw(art::Event& event)
 {
-  int nticks_want = m_nticks;
-  if (nticks_want < 0) {
-    auto const detProp =
-      art::ServiceHandle<detinfo::DetectorPropertiesService const>()->DataFor(event);
-    nticks_want = detProp.NumberTimeSamples();
+  if (!m_have_raw_out) {
+    int nticks_want = m_nticks;
+    if (nticks_want < 0) {
+      auto const detProp =
+        art::ServiceHandle<detinfo::DetectorPropertiesService const>()->DataFor(event);
+      nticks_want = detProp.NumberTimeSamples();
+    }
+    make_raw(nticks_want);
   }
+  for (auto& [ftag, out] : m_raw_out) {
+    std::cerr << "wclsFrameSaver: saving raw::RawDigits tagged \"" << ftag << "\"\n";
+    event.put(std::move(out), ftag);
+  }
+  m_raw_out.clear();
+  m_have_raw_out = false;
+}
 
+void FrameSaver::make_raw(int nticks_want)
+{
+  m_raw_out.clear();
   size_t nftags = m_frame_tags.size();
   for (size_t iftag = 0; iftag < nftags; ++iftag) {
     std::string ftag = m_frame_tags[iftag];
-    std::cerr << "wclsFrameSaver: saving raw::RawDigits tagged \"" << ftag << "\"\n";
 
     double scale = m_frame_scale[iftag];
 
@@ -320,17 +354,19 @@ void FrameSaver::save_as_raw(art::Event& event)
         else
           adcv[tbin + ind] = 0;
       }
-      out->emplace_back(raw::RawDigit(chid, nticks, adcv, raw::kNone));
+      float pedestal = 0;
       if (m_pedestal_mean.asString() == "native") {
-        short baseline = Waveform::most_frequent(adcv);
-        out->back().SetPedestal(baseline, m_pedestal_sigma);
+        pedestal = Waveform::most_frequent(adcv);
       }
       else {
         PU pu(m_pedestal_mean);
-        out->back().SetPedestal(pu(chid), m_pedestal_sigma);
+        pedestal = pu(chid);
       }
+      if (m_compression != raw::kNone) { raw::Compress(adcv, m_compression); }
+      out->emplace_back(raw::RawDigit(chid, nticks, adcv, m_compression));
+      out->back().SetPedestal(pedestal, m_pedestal_sigma);
     }
-    event.put(std::move(out), ftag);
+    m_raw_out.emplace_back(ftag, std::move(out));
   }
 }
 
@@ -543,7 +579,7 @@ void FrameSaver::save_empty(art::Event& event)
 
 void FrameSaver::visit(art::Event& event)
 {
-  if (!m_frame) {
+  if (!m_frame && !m_have_raw_out) {
     save_empty(event);
     return;
   }
@@ -574,6 +610,14 @@ bool FrameSaver::operator()(const WireCell::IFrame::pointer& inframe,
     //     std::cerr << "wclsFrameSaver got frame\n";
     // }
     m_frame = inframe;
+    if (can_convert_early()) {
+      if (m_have_raw_out) {
+        std::cerr << "wclsFrameSaver: warning: dropping prior raw digits.\n";
+      }
+      make_raw(m_nticks);
+      m_have_raw_out = true;
+      m_frame = nullptr; // release the float frame now, not at the end of the event
+    }
   }
   // else {
   //     std::cerr << "wclsFrameSaver sees EOS\n";

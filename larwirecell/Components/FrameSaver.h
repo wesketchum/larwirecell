@@ -18,6 +18,10 @@
 #include "WireCellIface/IFrameFilter.h"
 #include "larcoreobj/SimpleTypesAndConstants/geo_types.h"
 #include "larwirecell/Interfaces/IArtEventVisitor.h"
+#include "lardataobj/RawData/RawDigit.h"
+
+#include <memory>
+#include <utility>
 
 #include <functional>
 #include <map>
@@ -84,6 +88,14 @@ namespace wcls {
     Json::Value m_cmms, m_pedestal_mean;
     std::string m_cmm_masks_suffix, m_cmm_channels_suffix;
     double m_pedestal_sigma;
+    raw::Compress_t m_compression{raw::kNone};
+
+    // Raw digits made from the frame as soon as it arrives (see operator()), so that
+    // the float frame is released at once instead of at the end of the event.
+    std::vector<std::pair<std::string, std::unique_ptr<std::vector<raw::RawDigit>>>> m_raw_out;
+    bool m_have_raw_out{false};
+    bool can_convert_early() const;
+    void make_raw(int nticks_want);
 
     void save_as_raw(art::Event& event);
     void save_as_cooked(art::Event& event);
