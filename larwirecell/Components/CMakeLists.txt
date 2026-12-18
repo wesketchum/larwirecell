@@ -15,6 +15,7 @@ cet_make_library(LIBRARY_NAME WireCellLarsoft
   LazyFrameSource.cxx
   MultiChannelNoiseDB.cxx
   OpFlashSource.cxx
+  Random.cxx
   RawFrameSource.cxx
   SimDepoSetSource.cxx
   SimDepoSource.cxx
