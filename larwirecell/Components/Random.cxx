@@ -4,7 +4,8 @@
 #include "WireCellUtil/NamedFactory.h"
 
 #include "art/Framework/Principal/Event.h"
-#include "messagefacility/MessageLogger/MessageLogger.h"
+
+#include <iostream>
 
 WIRECELL_FACTORY(wclsRandom,
                  wcls::Random,
@@ -64,7 +65,8 @@ void Random::visit(art::Event& event)
   for (auto s : seeds) {
     text += " " + std::to_string(s);
   }
-  mf::LogInfo("wclsRandom") << "seeded for this event with" << text;
+  // As the WCLS tool reports its inputers: the art message service may drop information messages.
+  std::cerr << "wclsRandom: seeded for this event with" << text << "\n";
 }
 
 int Random::binomial(int max, double prob)
